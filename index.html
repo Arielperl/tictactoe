@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>איקס עיגול עם AI מאומן</title>
+  <style>
+    :root {
+      --bg: #f4f6fb;
+      --card: #ffffff;
+      --primary: #3d6cff;
+      --muted: #6b7280;
+      --line: #dbe1ef;
+      --good: #108a3f;
+      --danger: #c62828;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: Arial, Helvetica, sans-serif;
+      background: var(--bg);
+      color: #111827;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .app {
+      width: 100%;
+      max-width: 760px;
+      background: var(--card);
+      border-radius: 16px;
+      padding: 22px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.08);
+    }
+
+    h1 {
+      margin: 0 0 14px;
+      font-size: 28px;
+    }
+
+    .controls {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+
+    select, button {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 15px;
+    }
+
+    button {
+      background: var(--primary);
+      color: #fff;
+      border: none;
+      cursor: pointer;
+      font-weight: 700;
+    }
+
+    button.secondary {
+      background: #eef3ff;
+      color: #1f3ba6;
+    }
+
+    .status {
+      margin: 10px 0 14px;
+      color: #1f2937;
+      font-weight: 700;
+    }
+
+    .meta {
+      margin: 4px 0 14px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .board {
+      --boardSize: min(92vw, 360px);
+      width: var(--boardSize);
+      height: var(--boardSize);
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      grid-template-rows: repeat(3, 1fr);
+      gap: 8px;
+      margin-bottom: 14px;
+      user-select: none;
+    }
+
+    .cell {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      font-size: clamp(36px, calc(var(--boardSize) * 0.16), 54px);
+      font-weight: 700;
+      background: #fff;
+      cursor: pointer;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+      outline: none;
+      appearance: none;
+      -webkit-appearance: none;
+      margin: 0;
+      transition: none;
+      transform: none;
+    }
+
+    .cell:disabled {
+      cursor: not-allowed;
+      background: #f9fbff;
+      opacity: 1; /* שמירה על גודל/מראה קבוע כדי למנוע קפיצות UI */
+      border: 1px solid var(--line);
+      color: inherit;
+      font-weight: 700;
+      box-shadow: none;
+      transform: none;
+    }
+
+    .cell:focus,
+    .cell:active {
+      outline: none;
+      box-shadow: none;
+      transform: none;
+    }
+
+    .footer-note {
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    .good { color: var(--good); }
+    .danger { color: var(--danger); }
+
+    .x-mark { color: var(--danger); }
+    .o-mark { color: #0b0b0b; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <h1>איקס עיגול AI</h1>
+
+    <div class="controls">
+      <select id="difficulty">
+        <option value="beginner">מתחיל</option>
+        <option value="intermediate">בינוני</option>
+        <option value="expert" selected>מומחה</option>
+      </select>
+      <button id="new-game">משחק חדש</button>
+      <button id="reset-model" class="secondary">ריסארט</button>
+    </div>
+
+    <div id="status" class="status">התור שלך (X)</div>
+    <div id="model-info" class="meta">המודל נטען...</div>
+    <div id="board" class="board" aria-label="לוח איקס עיגול"></div>
+    <div class="footer-note">
+      רמת מומחה כוללת גם בדיקת מינימקס כדי להיות חזקה מאוד.
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const MODEL_KEY = "ttt_q_model_v1";
+      const boardEl = document.getElementById("board");
+      const statusEl = document.getElementById("status");
+      const infoEl = document.getElementById("model-info");
+      const difficultyEl = document.getElementById("difficulty");
+      const newGameBtn = document.getElementById("new-game");
+      const resetBtn = document.getElementById("reset-model");
+
+      let board = Array(9).fill("");
+      let gameOver = false;
+      let aiIsThinking = false;
+      let cellButtons = null; // נבנה את הלוח פעם אחת כדי למנוע רה-לייאאוט בקונסיסטנטיות בזמן קליקים
+      let model = loadModel();
+
+      function createEmptyModel() {
+        return {
+          q: {},
+          trainedGames: 0,
+          winsX: 0,
+          winsO: 0,
+          draws: 0,
+          updatedAt: Date.now()
+        };
+      }
+
+      function loadModel() {
+        try {
+          const raw = localStorage.getItem(MODEL_KEY);
+          if (!raw) {
+            const fresh = createEmptyModel();
+            localStorage.setItem(MODEL_KEY, JSON.stringify(fresh));
+            return fresh;
+          }
+          const parsed = JSON.parse(raw);
+          if (!parsed || typeof parsed !== "object" || !parsed.q) {
+            return createEmptyModel();
+          }
+          return parsed;
+        } catch (err) {
+          console.error("Failed loading model", err);
+          return createEmptyModel();
+        }
+      }
+
+      function saveModel() {
+        model.updatedAt = Date.now();
+        localStorage.setItem(MODEL_KEY, JSON.stringify(model));
+        renderModelInfo("המודל נשמר בהצלחה", "good");
+      }
+
+      function resetModel() {
+        model = createEmptyModel();
+        saveModel();
+        renderModelInfo("המודל אופס", "danger");
+      }
+
+      function renderModelInfo(prefix, tone) {
+        const cls = tone === "good" ? "good" : tone === "danger" ? "danger" : "";
+        infoEl.className = `meta ${cls}`.trim();
+        // הודעה קצרה כדי לא "להקפיץ" את ה-UI
+        infoEl.textContent = `${prefix ? prefix + " | " : ""}המודל מוכן`;
+      }
+
+      function boardToState(b) {
+        return b.map((c) => (c ? c : "-")).join("");
+      }
+
+      function availableMoves(b) {
+        const moves = [];
+        for (let i = 0; i < 9; i++) {
+          if (!b[i]) moves.push(i);
+        }
+        return moves;
+      }
+
+      function winnerOf(b) {
+        const wins = [
+          [0, 1, 2], [3, 4, 5], [6, 7, 8],
+          [0, 3, 6], [1, 4, 7], [2, 5, 8],
+          [0, 4, 8], [2, 4, 6]
+        ];
+        for (const [a, c, d] of wins) {
+          if (b[a] && b[a] === b[c] && b[a] === b[d]) {
+            return b[a];
+          }
+        }
+        return b.every(Boolean) ? "draw" : null;
+      }
+
+      function ensureStateAction(state, action) {
+        if (!model.q[state]) model.q[state] = {};
+        if (typeof model.q[state][action] !== "number") model.q[state][action] = 0;
+      }
+
+      function pickMoveQLearning(b, symbol, epsilon) {
+        const state = `${symbol}|${boardToState(b)}`;
+        const moves = availableMoves(b);
+        if (moves.length === 0) return -1;
+        if (Math.random() < epsilon) {
+          return moves[Math.floor(Math.random() * moves.length)];
+        }
+        let bestMove = moves[0];
+        let bestVal = -Infinity;
+        for (const m of moves) {
+          ensureStateAction(state, m);
+          const val = model.q[state][m];
+          if (val > bestVal) {
+            bestVal = val;
+            bestMove = m;
+          }
+        }
+        return bestMove;
+      }
+
+      function minimax(b, current, ai) {
+        const result = winnerOf(b);
+        if (result) {
+          if (result === "draw") return 0;
+          return result === ai ? 10 : -10;
+        }
+
+        const moves = availableMoves(b);
+        if (current === ai) {
+          let best = -Infinity;
+          for (const move of moves) {
+            b[move] = current;
+            const score = minimax(b, current === "X" ? "O" : "X", ai);
+            b[move] = "";
+            best = Math.max(best, score);
+          }
+          return best;
+        } else {
+          let best = Infinity;
+          for (const move of moves) {
+            b[move] = current;
+            const score = minimax(b, current === "X" ? "O" : "X", ai);
+            b[move] = "";
+            best = Math.min(best, score);
+          }
+          return best;
+        }
+      }
+
+      function bestMoveMinimax(b, aiSymbol) {
+        const moves = availableMoves(b);
+        let bestScore = -Infinity;
+        let bestMove = moves[0];
+        for (const move of moves) {
+          b[move] = aiSymbol;
+          const score = minimax(b, aiSymbol === "X" ? "O" : "X", aiSymbol);
+          b[move] = "";
+          if (score > bestScore) {
+            bestScore = score;
+            bestMove = move;
+          }
+        }
+        return bestMove;
+      }
+
+      function aiMoveByDifficulty() {
+        const level = difficultyEl.value;
+        const moves = availableMoves(board);
+        if (moves.length === 0) return -1;
+
+        if (level === "beginner") {
+          if (Math.random() < 0.75) {
+            return moves[Math.floor(Math.random() * moves.length)];
+          }
+          return pickMoveQLearning(board, "O", 0.25);
+        }
+
+        if (level === "intermediate") {
+          if (Math.random() < 0.25) {
+            return moves[Math.floor(Math.random() * moves.length)];
+          }
+          return pickMoveQLearning(board, "O", 0.05);
+        }
+
+        if (Math.random() < 0.10) {
+          return pickMoveQLearning(board, "O", 0.0);
+        }
+        return bestMoveMinimax([...board], "O");
+      }
+
+      function rewardForResult(result, perspective) {
+        if (result === "draw") return 0.2;
+        if (result === perspective) return 1;
+        return -1;
+      }
+
+      function trainSelfPlay(games = 50000) {
+        const alpha = 0.18;
+        const gamma = 0.96;
+
+        for (let g = 0; g < games; g++) {
+          const b = Array(9).fill("");
+          let turn = "X";
+          const history = [];
+          let result = null;
+
+          while (!result) {
+            const epsilon = Math.max(0.02, 0.35 - (model.trainedGames + g) / 300000);
+            const state = `${turn}|${boardToState(b)}`;
+            const action = pickMoveQLearning(b, turn, epsilon);
+            if (action < 0) break;
+            ensureStateAction(state, action);
+            b[action] = turn;
+            history.push({ state, action, player: turn });
+            result = winnerOf(b);
+            turn = turn === "X" ? "O" : "X";
+          }
+
+          if (result === "X") model.winsX++;
+          else if (result === "O") model.winsO++;
+          else model.draws++;
+
+          for (let i = history.length - 1; i >= 0; i--) {
+            const step = history[i];
+            const current = model.q[step.state][step.action];
+            const immediate = rewardForResult(result, step.player);
+
+            let nextMax = 0;
+            if (i < history.length - 1) {
+              const nextStep = history[i + 1];
+              const nextActions = model.q[nextStep.state] || {};
+              const vals = Object.values(nextActions);
+              nextMax = vals.length ? Math.max(...vals) : 0;
+            }
+
+            model.q[step.state][step.action] =
+              current + alpha * (immediate + gamma * nextMax - current);
+          }
+        }
+
+        model.trainedGames += games;
+        saveModel();
+      }
+
+      function ensureBoardUI() {
+        if (cellButtons) return;
+        cellButtons = new Array(9);
+        boardEl.innerHTML = "";
+
+        for (let i = 0; i < 9; i++) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "cell";
+          btn.textContent = "";
+          btn.addEventListener("click", () => handleHumanMove(i));
+          boardEl.appendChild(btn);
+          cellButtons[i] = btn;
+        }
+      }
+
+      function renderBoard() {
+        ensureBoardUI();
+        for (let i = 0; i < 9; i++) {
+          const btn = cellButtons[i];
+          const v = board[i];
+          btn.textContent = v;
+          btn.classList.toggle("x-mark", v === "X");
+          btn.classList.toggle("o-mark", v === "O");
+          btn.disabled = !!v || gameOver || aiIsThinking;
+        }
+      }
+
+      function setStatus(text) {
+        statusEl.textContent = text;
+      }
+
+      function endGame(result) {
+        gameOver = true;
+        if (result === "draw") setStatus("תיקו!");
+        else if (result === "X") setStatus("ניצחת! יפה מאוד");
+        else setStatus("המחשב ניצח");
+        renderBoard();
+      }
+
+      function handleHumanMove(index) {
+        if (gameOver || aiIsThinking || board[index]) return;
+        board[index] = "X";
+        const result = winnerOf(board);
+        renderBoard();
+        if (result) return endGame(result);
+
+        aiIsThinking = true;
+        setStatus("המחשב חושב...");
+        setTimeout(() => {
+          const move = aiMoveByDifficulty();
+          if (move >= 0) {
+            board[move] = "O";
+          }
+          const r2 = winnerOf(board);
+          aiIsThinking = false;
+          renderBoard();
+          if (r2) {
+            endGame(r2);
+          } else {
+            setStatus("התור שלך (X)");
+          }
+        }, 180);
+      }
+
+      function newGame() {
+        board = Array(9).fill("");
+        gameOver = false;
+        aiIsThinking = false;
+        setStatus("התור שלך (X)");
+        renderBoard();
+      }
+
+      resetBtn.addEventListener("click", () => {
+        resetModel();
+        newGame();
+      });
+
+      newGameBtn.addEventListener("click", newGame);
+
+      renderModelInfo("המודל נטען", "");
+      if (model.trainedGames < 10000) {
+        setStatus("מבצע אימון ראשוני אוטומטי...");
+        setTimeout(() => {
+          trainSelfPlay(20000);
+          setStatus("האימון הראשוני הסתיים. התור שלך (X)");
+          renderModelInfo("המודל אותחל ואומן", "good");
+          newGame();
+        }, 10);
+      } else {
+        newGame();
+      }
+    })();
+  </script>
+</body>
+</html>
